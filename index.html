@@ -282,7 +282,7 @@ footer p{margin:0 0 6px;max-width:90ch}
       (<a href="https://www.invesco.com/us/financial-products/etfs/holdings?audienceType=Investor&amp;ticker=QQQ" target="_blank" rel="noopener">older Invesco page</a>),
       <a href="https://www.sectorspdrs.com/allsectors" target="_blank" rel="noopener">Select Sector SPDRs</a>.
       Weights come from each fund's daily holdings file. GOOG is combined into GOOGL in every fund before screening.</p>
-    <p>For research only, not investment advice. <span class="ver">Version 7, 13 Sep 2026</span></p>
+    <p>For research only, not investment advice. <span class="ver">Version 8, 1 Dec 2026</span></p>
   </footer>
 </div>
 
@@ -472,7 +472,10 @@ footer p{margin:0 0 6px;max-width:90ch}
       if (Array.isArray(o)) {
         if (o.length && typeof o[0] === 'object' && o[0] && !Array.isArray(o[0])) {
           const keys = Object.keys(o[0]);
-          if (keys.some(k => /ticker|symbol/i.test(k)) && keys.some(k => /weight|percent/i.test(k))) { found = o; return; }
+          const hasId = keys.some(k => /ticker|symbol/i.test(k));
+          // A feed gives either a percentage or a market value; a weight can be worked out from either.
+          const hasAmount = keys.some(k => /weight|percent|marketvalue/i.test(k));
+          if (hasId && hasAmount) { found = o; return; }
         }
         o.forEach(x => walk(x, depth + 1));
       } else if (typeof o === 'object') {
@@ -491,9 +494,17 @@ footer p{margin:0 0 6px;max-width:90ch}
     const wk = pick(/^weight$/i) || pick(/percentageOfTotalNetAssets/i) || pick(/weight|percent/i);
     const nk = pick(/^name$/i) || pick(/issuerName|securityName|name/i);
     const fk = pick(/fundTicker|^fund$/i);
+    // No percentage column: work the weights out from market value instead.
+    const mk = wk ? null : pick(/marketValue/i);
+    let mTotal = 0;
+    if (mk) {
+      found.forEach(x => { const v = Number(x[mk]); if (isFinite(v)) mTotal += Math.abs(v); });
+      if (!mTotal) return null;   // values are all blank or zero - nothing to work with
+    }
+    const amount = (x) => mk ? (Number(x[mk]) || 0) / mTotal * 100 : x[wk];
     const useFund = fk || fundTop;
     const head = ['Ticker', 'Weight', 'Name', 'Date'].concat(useFund ? ['Fund'] : []);
-    return [head].concat(found.map(x => [x[tk], x[wk], nk ? x[nk] : '', asOf]
+    return [head].concat(found.map(x => [x[tk], amount(x), nk ? x[nk] : '', asOf]
       .concat(useFund ? [fk ? x[fk] : fundTop] : [])));
   }
 

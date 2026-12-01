@@ -37,14 +37,15 @@ SSGA = "https://www.ssga.com/library-content/products/fund-data/etfs/us/holdings
 SOURCES = {t: [SSGA.format(t=t.lower())] for t in
            ["SPY", "DIA", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK",
             "XLP", "XLRE", "XLU", "XLV", "XLY"]}
-# QQQ: the holdings table on https://www.invesco.com/qqq-etf/en/about.html is loaded
-# from Invesco's data service (JSON). 46090E103 is QQQ's CUSIP.
+# QQQ: Invesco serves this fund several ways and they do not all carry weights -
+# the JSON feed dropped them in Nov 2026 - so the sources are tried in order and
+# each is checked for usable weights before it is accepted (see _unusable below).
 QQQ_API = "https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/{id}/holdings/fund?idType={kind}&productType=ETF"
 SOURCES["QQQ"] = [
-    QQQ_API.format(id="46090E103", kind="cusip"),
-    QQQ_API.format(id="QQQ", kind="ticker"),
     "https://www.invesco.com/us/financial-products/etfs/holdings/main/holdings/0"
     "?audienceType=Investor&action=download&ticker=QQQ",
+    QQQ_API.format(id="46090E103", kind="cusip"),
+    QQQ_API.format(id="QQQ", kind="ticker"),
 ]
 
 HEADERS = {
@@ -64,6 +65,44 @@ def _decode(body, encoding):
     if encoding == "deflate":
         return zlib.decompress(body)
     return body
+
+
+def _unusable(body, kind):
+    """Return a reason string if the file carries no usable weights, else None."""
+    try:
+        if kind == "json":
+            data = json.loads(body.decode("utf-8", "replace"))
+            rows = None
+            stack = [data]
+            while stack and rows is None:
+                node = stack.pop()
+                if isinstance(node, list) and node and isinstance(node[0], dict):
+                    if any("ticker" in k.lower() or "symbol" in k.lower() for k in node[0]):
+                        rows = node
+                elif isinstance(node, dict):
+                    stack.extend(node.values())
+            if not rows:
+                return "no holdings list in the file"
+            for key in rows[0]:
+                low = key.lower()
+                if "weight" in low or "percent" in low or "marketvalue" in low:
+                    for row in rows:
+                        try:
+                            if abs(float(row.get(key) or 0)) > 0:
+                                return None
+                        except (TypeError, ValueError):
+                            continue
+            return "holdings have no weight or market value"
+        if kind == "csv":
+            head = body[:4000].decode("utf-8", "replace").splitlines()
+            for line in head[:12]:
+                low = line.lower()
+                if ("weight" in low or "percent" in low) and ("ticker" in low or "symbol" in low):
+                    return None
+            return "no weight column in the file"
+    except Exception as exc:                      # never let a check break a download
+        return None if kind == "xlsx" else f"could not be checked ({exc})"
+    return None
 
 
 def _kind(body):
@@ -115,6 +154,10 @@ def fetch_remote(ticker):
         kind = _kind(body)
         if not kind or len(body) < 200:
             errors.append(f"{url} -> returned a web page instead of a holdings file")
+            continue
+        why = _unusable(body, kind)
+        if why:
+            errors.append(f"{url} -> {why}")
             continue
         return body, kind, url
     raise RuntimeError("; ".join(errors) or "no source configured")
